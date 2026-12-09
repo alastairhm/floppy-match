@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Floppy Match</title>
+<meta name="claude:search" content="A timed match-three puzzle game played with coloured 3.5 inch floppy disks on an eight by eight grid. Swap two neighbouring disks to line up three or more of the same colour; they vanish, score points and add time to a five minute clock (a bonus that shrinks as the game goes on), while new disks fall in from the top. The start screen shows floppy disks raining down and stacking up like a retro screensaver. Like Bejeweled or Candy Crush with a box of old disks.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@700&family=Permanent+Marker&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: playful, retro arcade.
+   IDEA: a disk box sorted by colour against the clock; the attract screen is the old screensaver.
+   PICTURE: start: floppies raining and stacking; play: the 8x8 board of upright floppies.
+   COLOUR and TYPE: six clearly different disk colours on #14161a; Outfit for the HUD, Permanent Marker for titles.
+   LAYOUT: slim HUD on top, board centred; start card floats over the falling disks. */
+:root{color-scheme:dark;--bg:#14161a;--ink:#e9e6dc;--dim:#8d939b}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);overflow:hidden;font:14px/1.4 Outfit,system-ui,sans-serif;touch-action:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.hud{position:fixed;top:0;left:0;right:0;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:center;padding:10px 12px;z-index:2}
+.title{font:24px 'Permanent Marker',cursive;margin-right:6px}
+.stat{display:flex;flex-direction:column;align-items:center;line-height:1.1}
+.stat b{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.stat span{font-size:12px;color:var(--dim)}
+.stat.time b{font-size:26px;min-width:3.2em;text-align:center}
+.stat.time.low b{color:#ff6b5b}
+button{font:inherit;font-weight:500;min-height:36px;padding:0 12px;border-radius:8px;border:1px solid #2e3238;background:#1d2025;color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:#e9e6dc;color:#14161a;border-color:#e9e6dc}
+button:focus-visible{outline:2px solid #e6b800;outline-offset:2px}
+.grp{display:flex;gap:4px}
+.msg{position:fixed;left:0;right:0;bottom:14px;text-align:center;font-weight:600;color:var(--dim);z-index:2;pointer-events:none;min-height:20px}
+body.attract .hud,body.attract .msg{display:none}
+.start{position:fixed;inset:0;display:none;place-items:center;z-index:3;padding:16px;pointer-events:none}
+body.attract .start{display:grid}
+.card{pointer-events:auto;text-align:center;max-width:420px;padding:26px 28px 24px;border-radius:18px;background:rgba(20,22,26,.86);backdrop-filter:blur(8px);box-shadow:0 20px 60px rgba(0,0,0,.5);border:1px solid #2e3238}
+.card h1{font:clamp(40px,9vw,58px)/1.05 'Permanent Marker',cursive;margin:0 0 10px;text-wrap:balance}
+.card p{margin:0 0 14px;font-size:16px;color:#c9c6bc}
+.card .last{color:#ffe680;font-weight:600;font-size:18px}
+.card .play{font-size:20px;font-weight:700;min-height:52px;padding:0 34px;background:#e6b800;color:#14161a;border-color:#e6b800;border-radius:12px}
+.card .best{margin:14px 0 0;font-size:14px;color:var(--dim)}
+</style>
+<div class="hud" id="hud">
+  <span class="title">Floppy Match</span>
+  <div class="stat time" id="timebox"><b id="time">5:00</b><span>Time</span></div>
+  <div class="stat"><b id="bonus">+2.0s</b><span>Per disk</span></div>
+  <div class="stat"><b id="score">0</b><span>Score</span></div>
+  <div class="stat"><b id="best">0</b><span>Best</span></div>
+  <div class="grp" role="group" aria-label="Label style">
+    <button data-v="scribble">Scribbles</button>
+    <button data-v="text">Names</button>
+    <button data-v="blank">Blank</button>
+  </div>
+  <button id="quit">Quit</button>
+</div>
+<div class="msg" id="msg"></div>
+<div class="start">
+  <div class="card">
+    <h1>Floppy Match</h1>
+    <p class="last" id="last" hidden></p>
+    <p>Swap neighbouring disks to line up three or more of a colour. You get 5 minutes. Each disk you clear adds time: 2 seconds at first, halving every minute, and the clock never goes above 5:00. From 2,000 points, four of a colour in a square make a 5&frac14;" disk; match next to it and it crashes, taking out the ring of disks around it for +10s. From 4,000, a T shape (a line of three with one more disk of its colour sticking out of the middle) makes a USB stick that wipes its whole row or column when you match it. From 5,000, five in a line makes a hard disk; match it to format every disk of its colour. Drag any two special pieces onto each other to set both off. Orange disks join at 3,000 points and teal at 6,000, and they're worth a bit more.</p>
+    <button class="play" id="play">Start</button>
+    <p class="best" id="bestStart"></p>
+  </div>
+</div>
+<canvas id="c" aria-label="Floppy match game"></canvas>
+
+<script>
+{
+const BG = '#14161a';
+const COLOURS = ['#1c1c1e', '#c0392b', '#2f6fb5', '#2e8b57', '#e6b800', '#7d3c98', '#e67e22', '#17a2a2'];
+// colours 7 (orange) and 8 (teal) join the board at these scores
+const UNLOCKS = [[3000, 'Orange'], [6000, 'Teal']];
+// 2x2 squares only start making 5.25" disks at this score
+const SQUARES_AT = 2000;
+let squaresOn = false;
+// T (and +) shaped matches make a USB stick from this score
+const USB_AT = 4000;
+let usbOn = false;
+// five in a line makes a hard disk from this score
+const HDD_AT = 5000;
+let hddOn = false;
+// points per disk by colour index: the six originals 10, orange 12, teal 15
+const VALUES = [10, 10, 10, 10, 10, 10, 12, 15];
+const STRIPES = ['#d64541','#2f6fb5','#2e8b57','#e6b800','#e67e22','#8e44ad'];
+const INKS = ['#1a2a6c','#222222','#1a2a6c','#8b1a1a'];
+const BIG_BODIES = ['#18181a','#18181a','#18181a','#2b2b2e','#2a3550'];
+const TITLES = ['BACKUP 1993','TAX RETURN 94','WORKBENCH 1.3','KICKSTART 1.3','DELUXE PAINT','MONKEY ISLAND 2','LEMMINGS','ELITE','SAVE GAMES','DO NOT ERASE!','DEMOS','PD LIBRARY','VIRUS?!','ESSAY FINAL','PHOTOS','QBASIC','PROJECT X','FONTS','DRIVERS','BOOT DISK','SPEEDBALL 2','SENSIBLE SOCCER','CANNON FODDER','X-COPY','WIN 3.1','DOS 6.22',"MUM'S RECIPES",'CV + LETTERS','MODS','DOOM','WOLF 3D','SIM CITY','CIV','TURRICAN II','CHAOS ENGINE','NORTON UTILS','MISC','???','STUFF','ZOOL','FRONTIER','HOMEWORK','LOTUS 123'];
+const SUBTITLES = ['DISK {n} OF {m}','DISK {n}/{m}','{d}/{mo}/{y}','720K','1.44MB','COPY','ORIGINAL','v{n}.{m}','BACKUP','WRITE PROTECT!','WORKS?','SIDE A'];
+const FONTS = [["'Permanent Marker', cursive",0.85,'normal'],["Caveat, cursive",1.15,'bold']];
+const START_TIME = 300, BONUS = 2, HALF_LIFE = 60, MIN_BONUS = .1;
+// time bonus per disk halves every 60 s of play: 2s, 1s at 1:00, 0.5s at 2:00, 0.25s at 3:00, never below 0.1s; clock capped at 5:00
+const bonusNow = () => Math.max(MIN_BONUS, BONUS * Math.pow(.5, played / HALF_LIFE));
+
+const opts = {labels:'scribble'};
+try { Object.assign(opts, JSON.parse(localStorage.getItem('floppymatch-opts') || '{}')); } catch (e) {}
+let best = 0; try { best = +localStorage.getItem('floppymatch-best') || 0; } catch (e) {}
+
+const rnd = Math.random;
+const uni = (a, b) => a + (b - a) * rnd();
+const rint = (a, b) => a + Math.floor(rnd() * (b - a + 1));
+const pick = a => a[Math.floor(rnd() * a.length)];
+const pad = n => String(n).padStart(2, '0');
+function shade(hex, f) {
+  let [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  [r, g, b] = [r, g, b].map(c => f >= 1 ? c + (255 - c) * (f - 1) : c * f).map(c => Math.max(0, Math.min(255, Math.round(c))));
+  return '#' + [r, g, b].map(c => c.toString(16).padStart(2, '0')).join('');
+}
+
+// --- disk drawing in 100x100 space (from Falling Floppies) ---
+let X = null;
+function rr(x, y, w, h, r, fill, stroke, sw) {
+  X.beginPath(); X.roundRect ? X.roundRect(x, y, w, h, r) : X.rect(x, y, w, h);
+  if (fill) { X.fillStyle = fill; X.fill(); }
+  if (stroke) { X.strokeStyle = stroke; X.lineWidth = sw; X.stroke(); }
+}
+function circ(cx, cy, r, fill) { X.beginPath(); X.arc(cx, cy, r, 0, Math.PI * 2); X.fillStyle = fill; X.fill(); }
+function line(x1, y1, x2, y2, col, w) { X.beginPath(); X.moveTo(x1, y1); X.lineTo(x2, y2); X.strokeStyle = col; X.lineWidth = w; X.lineCap = 'round'; X.stroke(); }
+function scribble(x0, y, width, ink) {
+  X.beginPath(); let x = x0, ph = uni(0, Math.PI * 2), first = true;
+  while (x < x0 + width) { const yy = y - 1.6 + uni(0.6, 1.6) * Math.sin(ph); first ? X.moveTo(x, yy) : X.lineTo(x, yy); first = false; x += uni(0.8, 1.6); ph += uni(1.6, 2.6); }
+  X.strokeStyle = ink; X.lineWidth = 0.7; X.lineCap = X.lineJoin = 'round'; X.stroke();
+}
+function subtitle() {
+  const m = rint(2, 6);
+  return pick(SUBTITLES).replace('{n}', rint(1, m)).replace('{m}', m).replace('{d}', pad(rint(1, 28))).replace('{mo}', pad(rint(1, 12))).replace('{y}', rint(86, 99));
+}
+function handText(text, x, y, maxW, size, ink, font) {
+  const [fam, fac, wt] = font; let fs = size * fac;
+  X.font = `${wt} ${fs}px ${fam}`; const w = X.measureText(text).width;
+  if (w > maxW) { fs *= maxW / w; X.font = `${wt} ${fs}px ${fam}`; }
+  X.save(); X.translate(x, y); X.rotate(uni(-2.5, 2.5) * Math.PI / 180);
+  X.fillStyle = ink; X.fillText(text, 0, -0.8); X.restore();
+}
+function labelMarks(x0, rules, width, size) {
+  const mode = opts.labels; if (mode === 'blank') return;
+  const ink = pick(INKS);
+  if (mode === 'scribble') { for (const ry of rules.slice(0, rint(1, 3))) scribble(x0, ry, uni(width * .3, width * .9), ink); return; }
+  const font = pick(FONTS), lines = [pick(TITLES)];
+  if (rnd() < 0.6) lines.push(subtitle());
+  lines.forEach((txt, i) => handText(txt, x0, rules[i], width, size, ink, font));
+}
+function floppy35(body, stripe) {
+  const dark = shade(body, .7), light = shade(body, 1.25);
+  X.fillStyle = body; X.strokeStyle = dark; X.lineWidth = .8;
+  const p = new Path2D('M3,0 H92 L100,8 V97 Q100,100 97,100 H3 Q0,100 0,97 V3 Q0,0 3,0 Z'); X.fill(p); X.stroke(p);
+  rr(15, 0, 70, 39, 1.5, dark);
+  rr(22, 0, 50, 37, 1, '#b9bec5', '#8d939b', .6);
+  rr(22, 0, 50, 5, 0, '#d3d7dc');
+  rr(51, 6, 11, 26, 1, shade(body, .45));
+  X.fillStyle = light; X.fill(new Path2D('M8,4 L12,10 L4,10 Z'));
+  rr(3.5, 86, 7, 8, .8, shade(body, .4));
+  rr(4.2, rnd() < .3 ? 86.7 : 90, 5.6, 3.3, 0, light);
+  rr(89.5, 86, 7, 8, .8, shade(body, .4));
+  X.fillStyle = '#f4f1e8'; X.fill(new Path2D('M14,47 Q14,45 16,45 H84 Q86,45 86,47 V100 H14 Z'));
+  if (stripe) rr(14, 47, 72, 6, 0, stripe);
+  const rules = [62, 72, 82, 92];
+  for (const ry of rules) line(18, ry, 82, ry, '#c9c4b5', .4);
+  labelMarks(19, rules, 62, 9);
+}
+function floppy525(body, stripe) {
+  const media = '#5e4128', hub = '#8a6a45';
+  rr(0, 0, 100, 100, 1.2, body, shade(body, 1.6), .5);
+  rr(96.5, 22, 4, 7, 0, BG);
+  circ(37, 100, 2, BG); circ(63, 100, 2, BG);
+  rr(7, 5, 62, 22, .6, '#f4f1e8');
+  if (stripe || rnd() < .7) rr(7, 5, 62, 3.5, 0, stripe || pick(STRIPES));
+  const rules = [14, 19.5, 25];
+  for (const ry of rules) line(10, ry, 66, ry, '#c9c4b5', .35);
+  labelMarks(11, rules, 54, 5.5);
+  circ(50, 52, 15, media); circ(50, 52, 10.5, hub); circ(50, 52, 7, BG);
+  circ(69, 56, 2.2, media);
+  rr(45, 70, 10, 26, 5, media);
+}
+function usbStick(body) {
+  rr(31, 2, 38, 30, 2, '#c9ced6', '#8d939b', .8);
+  rr(38, 10, 9, 8, .6, '#3a3d42'); rr(53, 10, 9, 8, .6, '#3a3d42');
+  rr(18, 27, 64, 71, 10, body, shade(body, .6), 1.2);
+  X.globalAlpha = .22; rr(23, 32, 7, 58, 3.5, '#ffffff'); X.globalAlpha = 1;
+  rr(31, 42, 38, 36, 2.5, '#f4f1e8');
+  for (const ry of [53, 63, 73]) line(34, ry, 66, ry, '#c9c4b5', .4);
+  labelMarks(35, [53, 63, 73], 30, 7);
+  circ(50, 88, 3.2, '#7fe0a8'); circ(50, 88, 1.6, '#d8ffe9');
+}
+function hardDisk(body) {
+  rr(6, 4, 88, 92, 4, '#9aa0a8', '#5d636b', 1);
+  rr(10, 8, 80, 84, 3, '#b9bec5');
+  for (const [x, y] of [[13, 11], [87, 11], [13, 89], [87, 89]]) { circ(x, y, 2.4, '#6f757d'); line(x - 1.4, y, x + 1.4, y, '#3a3d42', .6); }
+  X.beginPath(); X.arc(50, 44, 27, 0, Math.PI * 2); X.strokeStyle = '#8d939b'; X.lineWidth = 1.2; X.stroke();
+  circ(50, 44, 7, '#8d939b'); circ(50, 44, 3, '#b9bec5');
+  line(76, 20, 58, 46, '#5d636b', 3.2); circ(76, 20, 4, '#6f757d');
+  rr(16, 70, 68, 20, 2, body);
+  rr(20, 73, 60, 14, 1.5, '#f4f1e8');
+  X.font = 'bold 8px Helvetica, Arial, sans-serif'; X.fillStyle = shade(body, .8); X.textAlign = 'center'; X.fillText('HDD', 50, 83); X.textAlign = 'start';
+}
+function sprite(px, draw, rot) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = Math.ceil(px * DPR);
+  X = cv.getContext('2d'); X.scale(cv.width / 100, cv.height / 100);
+  if (rot) { X.translate(50, 50); X.rotate(rot * Math.PI / 180); X.translate(-50, -50); }
+  draw(); return cv;
+}
+// game disks: always upright, label stripe in the disk's own colour so only colour matters
+// a big 5.25" disk covers a 2x2 block; its sleeve is the colour it formats
+const gameSprite = (k, big, usb, hdd) => hdd ? sprite(dsize, () => hardDisk(COLOURS[k])) : usb ? sprite(dsize, () => usbStick(COLOURS[k])) : big ? sprite(cell * 2 - (cell - dsize), () => floppy525(COLOURS[k], shade(COLOURS[k], 1.3))) : sprite(dsize, () => floppy35(COLOURS[k], COLOURS[k]));
+
+const cvs = document.getElementById('c'), ctx = cvs.getContext('2d');
+const $ = id => document.getElementById(id);
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let DPR = 1, W = 0, H = 0, mode = 'attract';
+
+// ================= ATTRACT: the Falling Floppies stacking screensaver =================
+let ac = 0, ag = 0, acols = 0, arows = 0, aox = 0, heights = [], abusy = [], adisks = [], aphase = 'fill', holdT = 0, spawnT = 0, spawnEvery = .2, filled = 0, resetT = 0;
+function aLayout() {
+  ac = Math.max(52, Math.min(110, Math.min(W, H * 1.4) / 11));
+  ag = Math.max(3, Math.round(ac * .04));
+  acols = Math.max(2, Math.floor((W - ag) / (ac + ag)));
+  arows = Math.max(2, Math.floor((H - ag) / (ac + ag)));
+  aox = (W - (acols * (ac + ag) - ag)) / 2;
+}
+const rowY = r => H - ag - (r + 1) * ac - r * ag, colX = c => aox + c * (ac + ag);
+function aStart() {
+  heights = Array(acols).fill(0); abusy = Array(acols).fill(false);
+  adisks = []; aphase = 'fill'; filled = 0; spawnT = 0;
+  spawnEvery = Math.max(.08, Math.min(.5, 30 / (acols * arows)));
+  if (reduce) while (aSpawn(true));
+}
+function aSpawn(instant) {
+  const free = [];
+  for (let c = 0; c < acols; c++) if (!abusy[c] && heights[c] < arows) free.push(c);
+  if (!free.length) return false;
+  const rot = pick([0, 90, 180, 270]);
+  if (rnd() < .07) {
+    const pairs = free.filter(c => c + 1 < acols && !abusy[c + 1] && heights[c] === heights[c + 1] && arows - heights[c] >= 2);
+    if (pairs.length) {
+      const c = pick(pairs), r = heights[c], size = 2 * ac + ag;
+      heights[c] += 2; heights[c + 1] += 2; abusy[c] = abusy[c + 1] = !instant; filled += 4;
+      aAdd(sprite(size, () => floppy525(pick(BIG_BODIES)), rot), [c, c + 1], colX(c), rowY(r + 1), size, instant);
+      return true;
+    }
+  }
+  const c = pick(free), r = heights[c];
+  heights[c]++; abusy[c] = !instant; filled++;
+  aAdd(sprite(ac, () => floppy35(pick(COLOURS), rnd() < .75 ? pick(STRIPES) : null), rot), [c], colX(c), rowY(r), ac, instant);
+  return true;
+}
+function aAdd(img, cs, x, ty, size, instant) {
+  adisks.push({img, cs, x, y: instant ? ty : -size - ag - rnd() * ac * .5, ty, size, vy: ac * (2.2 + rnd() * .6), landed: !!instant, bounce: 0, rot: 0, vr: 0, delay: 0});
+}
+function aStep(dt) {
+  if (aphase === 'fill') {
+    spawnT += dt;
+    while (spawnT >= spawnEvery) { spawnT -= spawnEvery; aSpawn(false); }
+    if (filled >= acols * arows && adisks.every(d => d.landed)) { aphase = 'hold'; holdT = 6; }
+  } else if (aphase === 'hold') {
+    holdT -= dt;
+    if (holdT <= 0) { aphase = 'drop'; for (const d of adisks) { d.landed = false; d.vy = 0; d.delay = rnd() * .35 + (d.ty / H) * .15; d.vr = (rnd() - .5) * 3; } }
+  } else if (aphase === 'drop') {
+    let gone = true;
+    for (const d of adisks) {
+      if (d.delay > 0) { d.delay -= dt; gone = false; continue; }
+      d.vy += 2600 * dt; d.y += d.vy * dt; d.rot += d.vr * dt;
+      if (d.y < H + d.size) gone = false;
+    }
+    if (gone) { aphase = 'wait'; resetT = .8; }
+  } else if ((resetT -= dt) <= 0) aStart();
+  if (aphase === 'fill' || aphase === 'hold') for (const d of adisks) {
+    if (!d.landed) { d.y += d.vy * dt; if (d.y >= d.ty) { d.y = d.ty; d.landed = true; d.bounce = 1; for (const c of d.cs) abusy[c] = false; } }
+    else if (d.bounce > 0) d.bounce = Math.max(0, d.bounce - dt * 4);
+  }
+  for (const d of adisks) {
+    const by = d.bounce ? -Math.sin(d.bounce * Math.PI) * ac * .05 * d.bounce : 0;
+    ctx.save(); ctx.translate(d.x + d.size / 2, d.y + by + d.size / 2); ctx.rotate(d.rot);
+    ctx.drawImage(d.img, -d.size / 2, -d.size / 2, d.size, d.size); ctx.restore();
+  }
+}
+
+// ================= GAME =================
+const N = 8; let K = 6;
+let cell = 0, dsize = 0, bx = 0, by = 0;
+let beams = [], grid = [], tiles = [], pops = [], score = 0, busy = true, sel = null, idleT = 0, hint = null, waiters = [];
+let timeLeft = START_TIME, over = false, endT = 0, clockOn = false, played = 0;
+
+function gLayout() {
+  const top = $('hud').offsetHeight + 4, bottom = 40;
+  cell = Math.floor(Math.min((W - 16) / N, (H - top - bottom) / N, 96));
+  dsize = cell * .9;
+  bx = (W - cell * N) / 2; by = top + (H - top - bottom - cell * N) / 2;
+  for (const t of tiles) t.img = gameSprite(t.k, t.big, t.usb, t.hdd);
+}
+function layout() {
+  DPR = Math.min(2, window.devicePixelRatio || 1);
+  W = innerWidth; H = innerHeight;
+  cvs.width = Math.round(W * DPR); cvs.height = Math.round(H * DPR);
+  if (mode === 'attract') { aLayout(); aStart(); } else gLayout();
+}
+function newTile(k, r, c, y, big) { const t = {k, r, c, x: c, y, vy: 0, lin: false, die: 0, dying: false, bounce: 0, grow: 1, big: !!big, img: gameSprite(k, big)}; tiles.push(t); return t; }
+const D4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const at = (r, c) => r >= 0 && r < N && c >= 0 && c < N ? grid[r][c] : null;
+const cellsOf = t => t.big ? [[t.r, t.c], [t.r, t.c + 1], [t.r + 1, t.c], [t.r + 1, t.c + 1]] : [[t.r, t.c]];
+const place = (t, v) => { for (const [r, c] of cellsOf(t)) grid[r][c] = v; };
+const onBoard = () => [...new Set(grid.flat().filter(Boolean))];
+// four of a colour in a 2x2 square (normal disks only); (r,c) itself counts as colour k
+function squareAt(r, c, k) {
+  const g = (rr, cc) => (rr === r && cc === c) || (rr >= 0 && rr < N && cc >= 0 && cc < N && grid[rr][cc] && !grid[rr][cc].big && grid[rr][cc].k === k);
+  for (const dr of [-1, 0]) for (const dc of [-1, 0]) {
+    const r0 = r + dr, c0 = c + dc;
+    if (g(r0, c0) && g(r0, c0 + 1) && g(r0 + 1, c0) && g(r0 + 1, c0 + 1)) return true;
+  }
+  return false;
+}
+// T shape: a run of 3+ with one more disk of its colour sticking out from a middle disk (the tail)
+function findTs(groups) {
+  if (!usbOn) return [];
+  const res = new Map();
+  for (const g of groups) for (let i = 1; i < g.run.length - 1; i++) {
+    const x = g.run[i]; if (x.usb || x.hdd || res.has(x)) continue;
+    const sides = g.dir === 'h' ? [[1, 0], [-1, 0]] : [[0, 1], [0, -1]];
+    const tails = sides.map(([dr, dc]) => at(x.r + dr, x.c + dc)).filter(t => t && !t.big && !t.usb && !t.hdd && t.k === x.k);
+    if (tails.length) res.set(x, tails);
+  }
+  return [...res];
+}
+function findSquares() {
+  if (!squaresOn) return [];
+  const used = new Set(), out = [];
+  for (let r = 0; r < N - 1; r++) for (let c = 0; c < N - 1; c++) {
+    const q = [grid[r][c], grid[r][c + 1], grid[r + 1][c], grid[r + 1][c + 1]];
+    if (q.every(t => t && !t.big && !used.has(t) && t.k === q[0].k)) { q.forEach(t => used.add(t)); out.push({r, c, k: q[0].k, q}); }
+  }
+  return out;
+}
+// let everything drop as far as it can; a 5.25" disk only falls when both columns under it are clear
+function gravity() {
+  for (let moved = true; moved;) {
+    moved = false;
+    for (const t of onBoard().sort((a, b) => (b.r + (b.big ? 1 : 0)) - (a.r + (a.big ? 1 : 0)))) {
+      const below = t.r + (t.big ? 2 : 1); if (below >= N) continue;
+      const cs = t.big ? [t.c, t.c + 1] : [t.c];
+      if (cs.every(c => !grid[below][c])) { place(t, null); t.r++; place(t, t); moved = true; }
+    }
+  }
+  // refill: open-topped gaps drop in from above, gaps trapped under a big disk pop in place
+  for (let c = 0; c < N; c++) {
+    let m = 0; while (m < N && !grid[m][c]) m++;
+    for (let r = 0; r < m; r++) grid[r][c] = newTile(Math.floor(rnd() * K), r, c, r - m - .4 - rnd() * .3);
+    for (let r = m; r < N; r++) if (!grid[r][c]) { const t = newTile(Math.floor(rnd() * K), r, c, r); t.grow = 0; grid[r][c] = t; }
+  }
+}
+
+function runAt(r, c, k) {
+  const g = (rr, cc) => rr >= 0 && rr < N && cc >= 0 && cc < N && grid[rr][cc] && !grid[rr][cc].big && grid[rr][cc].k === k;
+  let h = 1, v = 1;
+  for (let i = c - 1; g(r, i); i--) h++; for (let i = c + 1; g(r, i); i++) h++;
+  for (let i = r - 1; g(i, c); i--) v++; for (let i = r + 1; g(i, c); i++) v++;
+  return h >= 3 || v >= 3;
+}
+function fresh() {
+  tiles = []; grid = Array.from({length: N}, () => Array(N).fill(null));
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+    let k; do { k = Math.floor(rnd() * K); } while (runAt(r, c, k) || squareAt(r, c, k));
+    grid[r][c] = {k};
+  }
+  if (!findMove()) return fresh();
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) grid[r][c] = newTile(grid[r][c].k, r, c, r - N - 1 - rnd() * 2 - (N - r) * .3);
+}
+function findMatches() {
+  const out = new Set(), groups = [];
+  const scan = (get, dir) => {
+    for (let a = 0; a < N; a++) {
+      let run = [get(a, 0)];
+      for (let b = 1; b <= N; b++) {
+        const t = b < N ? get(a, b) : null;
+        if (t && run[0] && t.k === run[0].k) run.push(t);
+        else { if (run.length >= 3 && run[0]) { run.forEach(x => out.add(x)); groups.push({dir, run}); } run = [t]; }
+      }
+    }
+  };
+  const nb = t => t && !t.big ? t : null;
+  scan((r, c) => nb(grid[r][c]), 'h'); scan((c, r) => nb(grid[r][c]), 'v');
+  return {out, groups};
+}
+function swapCells(a, b) {
+  const ta = grid[a.r][a.c], tb = grid[b.r][b.c];
+  grid[a.r][a.c] = tb; grid[b.r][b.c] = ta;
+  ta.r = b.r; ta.c = b.c; tb.r = a.r; tb.c = a.c; ta.lin = tb.lin = true;
+}
+function findMove() {
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) for (const [dr, dc] of [[0, 1], [1, 0]]) {
+    const r2 = r + dr, c2 = c + dc; if (r2 >= N || c2 >= N) continue;
+    const A = grid[r][c], B = grid[r2][c2]; if (A.big || B.big) continue;
+    grid[r][c] = B; grid[r2][c2] = A;
+    const ok = runAt(r, c, B.k) || runAt(r2, c2, A.k) || (squaresOn && (squareAt(r, c, B.k) || squareAt(r2, c2, A.k)));
+    grid[r][c] = A; grid[r2][c2] = B;
+    if (ok) return [{r, c}, {r: r2, c: c2}];
+  }
+  return null;
+}
+const settled = () => tiles.every(t => t.y === t.r && t.x === t.c && t.grow >= 1) && !tiles.some(t => t.dying);
+const settle = () => new Promise(res => waiters.push(res));
+const sleep = ms => new Promise(res => setTimeout(res, ms));
+const say = s => { $('msg').textContent = s; };
+const fmt = s => { s = Math.max(0, Math.ceil(s)); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
+function hudUpdate() {
+  $('score').textContent = score.toLocaleString();
+  if (score > best) { best = score; try { localStorage.setItem('floppymatch-best', best); } catch (e) {} }
+  $('best').textContent = best.toLocaleString();
+  $('time').textContent = fmt(timeLeft);
+  $('timebox').classList.toggle('low', timeLeft <= 30);
+  $('bonus').textContent = `+${bonusNow().toFixed(bonusNow() < 1 ? 2 : 1)}s`;
+}
+
+const special = t => t && (t.big || t.usb || t.hdd);
+// set off specials: queue holds big/hdd tiles or {usb, dir}; R collects everything removed
+function blast(queue, R, keep) {
+  const fired = new Set(); let crashes = 0, formats = 0, wipes = 0;
+  const hit = t => { if (!t || keep(t) || fired.has(t)) return; if (t.big || t.hdd) queue.push(t); else R.add(t); };
+  while (queue.length) {
+    const q = queue.shift();
+    if (q.usb) { // USB: wipe its row or column
+      wipes++; beams.push({dir: q.dir, i: q.dir === 'h' ? q.usb.r : q.usb.c, t: 0});
+      for (let i = 0; i < N; i++) hit(q.dir === 'h' ? grid[q.usb.r][i] : grid[i][q.usb.c]);
+      continue;
+    }
+    if (fired.has(q)) continue;
+    fired.add(q); R.add(q);
+    if (q.big) { // 5.25": head crash takes out the 4x4 block around it
+      crashes++; pops.push({x: q.c + .5, y: q.r + .5, t: 0, life: 2, txt: 'HEAD CRASH!', sub: '+10s'});
+      for (let r = q.r - 1; r <= q.r + 2; r++) for (let c = q.c - 1; c <= q.c + 2; c++) hit(at(r, c));
+    } else { // hard disk: format every disk of its colour
+      formats++; pops.push({x: q.c, y: q.r, t: 0, life: 2, txt: 'FORMAT C:', sub: '+10s'});
+      for (const t of onBoard()) if (!t.big && t.k === q.k) hit(t);
+    }
+  }
+  return {crashes, formats, wipes};
+}
+function checkUnlocks() {
+  if (!squaresOn && score >= SQUARES_AT) { squaresOn = true; pops.push({x: 3.5, y: 3.5, t: 0, life: 2.6, txt: '5¼" disks unlocked!', sub: 'Make a 2×2 square of one colour'}); }
+  if (!usbOn && score >= USB_AT) { usbOn = true; pops.push({x: 3.5, y: 4.5, t: 0, life: 2.6, txt: 'USB sticks unlocked!', sub: 'Make a T shape of one colour'}); }
+  if (!hddOn && score >= HDD_AT) { hddOn = true; pops.push({x: 3.5, y: 5.5, t: 0, life: 2.6, txt: 'Hard disks unlocked!', sub: 'Line up five of one colour'}); }
+  UNLOCKS.forEach(([at2, name], i) => { if (K === 6 + i && score >= at2) { K++; pops.push({x: 3.5, y: 3.5, t: 0, life: 2.6, txt: `${name} disks added!`, sub: `Worth ${VALUES[K - 1]} points each`}); } });
+}
+// score and time for one step; R = removed, extra = disks merged into specials
+function award(R, res, combo, extra, groups, px, py) {
+  let pts = 0;
+  for (const t of R) pts += t.big ? 50 : VALUES[t.k] + (t.hdd ? 50 : 0);
+  for (const t of extra) pts += VALUES[t.k];
+  for (const g of groups) if (g.run.length >= 4) pts += (g.run.length - 3) * 30;
+  pts *= combo;
+  const plain = [...R].filter(t => !t.big).length;
+  const secs = Math.round((plain * bonusNow() + (res.crashes + res.formats) * 10) * 10) / 10;
+  score += pts; timeLeft = Math.min(START_TIME, timeLeft + secs); hudUpdate(); checkUnlocks();
+  pops.push({x: px, y: py, t: 0, txt: `+${pts}` + (combo > 1 ? `  x${combo}` : ''), sub: `+${secs}s`});
+}
+
+async function trySwap(a, b) {
+  if (busy || over) return;
+  const A = grid[a.r][a.c], B = grid[b.r][b.c];
+  if (A === B) { sel = null; return; }
+  const both = special(A) && special(B);
+  if (!both && (A.big || B.big)) { sel = null; say('5¼" disks are too big to swap: match next to one, or drag a special onto it'); return; }
+  busy = true; sel = null; hint = null; idleT = 0;
+  let combo = 0;
+  if (both) {
+    // two specials dragged together: both go off (a USB stick wipes its row and column)
+    const R = new Set(), queue = [];
+    for (const t of [A, B]) if (t.usb) { R.add(t); queue.push({usb: t, dir: 'h'}, {usb: t, dir: 'v'}); } else queue.push(t);
+    const res = blast(queue, R, () => false);
+    combo = 1;
+    award(R, res, combo, [], [], (a.c + b.c) / 2, (a.r + b.r) / 2);
+    say('Double trouble!');
+    for (const t of R) { t.dying = true; place(t, null); }
+    await settle(); if (over) return;
+    gravity(); await settle(); if (over) return;
+  } else {
+    swapCells(a, b); await settle(); if (over) return;
+    if (!findMatches().out.size && !findSquares().length) { swapCells(a, b); await settle(); if (over) return; say('No match there'); busy = false; return; }
+  }
+  for (;;) {
+    const {out, groups} = findMatches(), squares = findSquares();
+    if (!out.size && !squares.length) break;
+    combo++;
+    const sq = new Set(squares.flatMap(q => q.q));
+    // five or more in a line: the middle disk becomes a hard disk
+    const hdds = hddOn ? groups.filter(g => g.run.length >= 5).map(g => g.run[g.run.length >> 1]).filter(x => !sq.has(x) && !x.usb && !x.hdd) : [];
+    const ts = findTs(groups).filter(([x]) => !sq.has(x) && !hdds.includes(x)), usbs = ts.map(e => e[0]);
+    const made = [...new Set([...hdds, ...usbs])];
+    for (const [, tails] of ts) for (const t of tails) if (!sq.has(t) && !made.includes(t)) out.add(t);
+    const keep = t => sq.has(t) || made.includes(t);
+    const R = new Set([...out].filter(t => !keep(t))), queue = [];
+    for (const t of [...R]) {
+      if (t.usb) for (const g of groups) if (g.run.includes(t)) queue.push({usb: t, dir: g.dir});
+      if (t.hdd) queue.push(t);
+      for (const [dr, dc] of D4) { const n = at(t.r + dr, t.c + dc); if (n && n.big && !keep(n)) queue.push(n); }
+    }
+    const res = blast(queue, R, keep);
+    const shown = [...out]; let sx = 0, sy = 0; for (const t of shown) { sx += t.c; sy += t.r; }
+    award(R, res, combo, [...sq, ...made], groups, shown.length ? sx / shown.length : 3.5, shown.length ? sy / shown.length : 3.5);
+    say(res.formats ? 'Formatted!' : res.crashes ? 'Head crash!' : res.wipes ? 'USB wipe!' : hdds.length ? 'Hard disk made! Match it to format its colour' : usbs.length ? 'USB stick made! Match it to wipe a row or column' : squares.length ? '5¼" disk made! Match next to it to crash it' : combo > 1 ? `Combo x${combo}!` : `${out.size} disks filed`);
+    for (const t of R) { t.dying = true; place(t, null); }
+    for (const t of usbs) { t.usb = true; t.grow = 0; t.img = gameSprite(t.k, false, true); }
+    for (const t of hdds) { t.hdd = true; t.grow = 0; t.img = gameSprite(t.k, false, false, true); }
+    // squares merge into a big disk in their place
+    for (const q of squares) {
+      for (const t of q.q) { t.dying = true; t.merge = true; grid[t.r][t.c] = null; }
+      const b = newTile(q.k, q.r, q.c, q.r, true); b.grow = 0; place(b, b);
+    }
+    await settle(); if (over) return;
+    gravity();
+    await settle(); if (over) return;
+  }
+  if (!findMove()) {
+    clockOn = false; say('No moves left, reshuffling the box…'); await sleep(900);
+    if (over) return;
+    fresh(); await settle(); if (over) return; clockOn = true;
+  }
+  busy = false;
+}
+
+function gStep(dt, now) {
+  if (clockOn && !over) {
+    timeLeft -= dt; played += dt; hudUpdate();
+    if (timeLeft <= 0) endGame();
+  }
+  if (!busy && !over) idleT += dt;
+  if (!busy && !over && idleT > 8 && !hint) hint = findMove();
+  for (const t of tiles) {
+    if (over) { if ((t.delay -= dt) > 0) continue; t.vy += 40 * dt; t.y += t.vy * dt; t.spin += t.vr * dt; continue; }
+    if (t.dying) { t.die += dt * 4; continue; }
+    if (t.lin) {
+      const step = 7 * dt;
+      t.x += Math.max(-step, Math.min(step, t.c - t.x)); t.y += Math.max(-step, Math.min(step, t.r - t.y));
+      if (t.x === t.c && t.y === t.r) t.lin = false;
+    } else if (t.y < t.r) {
+      t.vy += 40 * dt; t.y += t.vy * dt;
+      if (t.y >= t.r) { t.y = t.r; t.vy = 0; t.bounce = 1; }
+    } else if (t.y > t.r) t.y = t.r;
+    if (t.bounce > 0) t.bounce = Math.max(0, t.bounce - dt * 4);
+    if (t.grow < 1) t.grow = Math.min(1, t.grow + dt * 4);
+  }
+  tiles = tiles.filter(t => !t.dying || t.die < 1);
+  if (waiters.length && settled()) { const w = waiters; waiters = []; w.forEach(f => f()); }
+  if (over && (endT -= dt) <= 0) toAttract();
+
+  ctx.fillStyle = '#1b1e23'; ctx.beginPath(); ctx.roundRect(bx - 6, by - 6, cell * N + 12, cell * N + 12, 12); ctx.fill();
+  ctx.fillStyle = '#20242a';
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) if ((r + c) % 2) ctx.fillRect(bx + c * cell, by + r * cell, cell, cell);
+  ctx.save(); if (!over) { ctx.beginPath(); ctx.rect(bx - 6, by - 6, cell * N + 12, cell * N + 12); ctx.clip(); }
+  for (const m of beams) {
+    m.t += dt; ctx.globalAlpha = Math.max(0, 1 - m.t / .6); ctx.fillStyle = '#7fe0a8';
+    if (m.dir === 'h') ctx.fillRect(bx, by + m.i * cell + cell * .3, cell * N, cell * .4); else ctx.fillRect(bx + m.i * cell + cell * .3, by, cell * .4, cell * N);
+  }
+  ctx.globalAlpha = 1; beams = beams.filter(m => m.t < .6);
+  const off = (cell - dsize) / 2;
+  for (const t of tiles) {
+    const span = t.big ? 2 : 1, full = span * cell - 2 * off;
+    let x = bx + t.x * cell + off, y = by + t.y * cell + off, s = full, rot = t.spin || 0, a = 1;
+    if (t.grow < 1) { const g = t.grow; s *= g * (1 + 0.6 * (1 - g)); }
+    if (t.bounce) y -= Math.sin(t.bounce * Math.PI) * cell * .04 * t.bounce;
+    if (t.dying) { s *= 1 - t.die * .7; rot = t.merge ? 0 : t.die * 1.2; a = 1 - t.die; }
+    if (hint && !busy && hint.some(h => grid[h.r][h.c] === t)) rot = Math.sin(now / 90) * .08 * Math.min(1, idleT - 8);
+    if (sel && grid[sel.r][sel.c] === t) { s *= 1.06; ctx.strokeStyle = '#e9e6dc'; ctx.lineWidth = 3; ctx.beginPath(); ctx.roundRect(bx + t.c * cell + 2, by + t.r * cell + 2, cell - 4, cell - 4, 8); ctx.stroke(); }
+    ctx.globalAlpha = a;
+    ctx.save(); ctx.translate(x + full / 2, y + full / 2); ctx.rotate(rot);
+    ctx.drawImage(t.img, -s / 2, -s / 2, s, s); ctx.restore();
+  }
+  ctx.globalAlpha = 1; ctx.restore();
+  ctx.textAlign = 'center';
+  const fs = Math.max(18, cell * .38);
+  for (const p of pops) {
+    p.t += dt;
+    const life = p.life || 1.2; ctx.globalAlpha = Math.max(0, Math.min(1, 1.6 * (1 - p.t / life)));
+    const px = bx + (p.x + .5) * cell, py = by + (p.y + .5) * cell - p.t / life * cell * 1.1;
+    ctx.lineWidth = 5; ctx.strokeStyle = BG;
+    ctx.font = `700 ${fs}px Outfit, sans-serif`; ctx.strokeText(p.txt, px, py); ctx.fillStyle = '#ffe680'; ctx.fillText(p.txt, px, py);
+    ctx.font = `600 ${fs * .7}px Outfit, sans-serif`; ctx.strokeText(p.sub, px, py + fs * .85); ctx.fillStyle = '#7fe0a8'; ctx.fillText(p.sub, px, py + fs * .85);
+  }
+  ctx.globalAlpha = 1; pops = pops.filter(p => p.t < (p.life || 1.2));
+  if (over) {
+    ctx.font = `400 ${Math.min(72, W / 8)}px 'Permanent Marker', cursive`; ctx.lineWidth = 8; ctx.strokeStyle = BG;
+    ctx.strokeText("Time's up!", W / 2, H / 2); ctx.fillStyle = '#ff6b5b'; ctx.fillText("Time's up!", W / 2, H / 2);
+  }
+}
+
+function endGame() {
+  over = true; busy = true; clockOn = false; timeLeft = 0; sel = null; hint = null; hudUpdate();
+  const w = waiters; waiters = []; w.forEach(f => f());
+  say(''); endT = 2.6;
+  for (const t of tiles) { t.delay = .6 + rnd() * .4 + (N - t.y) * .04; t.vy = -rnd() * 3; t.vr = (rnd() - .5) * 4; t.spin = 0; }
+}
+function toAttract() {
+  mode = 'attract'; over = false; busy = true; tiles = [];
+  document.body.classList.add('attract');
+  const last = $('last'); last.hidden = !score; last.textContent = `You scored ${score.toLocaleString()}` + (score && score >= best ? ', a new best!' : '');
+  $('bestStart').textContent = best ? `Best: ${best.toLocaleString()}` : '';
+  layout(); $('play').focus();
+}
+async function startGame() {
+  mode = 'play'; document.body.classList.remove('attract');
+  over = false; busy = true; sel = null; hint = null; score = 0; timeLeft = START_TIME; played = 0; K = 6; squaresOn = false; usbOn = false; hddOn = false; beams = []; clockOn = false; pops = []; waiters = [];
+  layout(); hudUpdate(); say('Swap two neighbouring disks to line up three of a colour');
+  fresh(); await settle(); if (mode !== 'play' || over) return;
+  busy = false; idleT = 0; clockOn = true;
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
+  if (mode === 'attract') aStep(dt); else gStep(dt, now);
+  requestAnimationFrame(frame);
+}
+
+// --- input: tap one disk then a neighbour, or drag a disk towards a neighbour ---
+let drag = null;
+function cellAt(e) {
+  const c = Math.floor((e.clientX - bx) / cell), r = Math.floor((e.clientY - by) / cell);
+  return r >= 0 && r < N && c >= 0 && c < N ? {r, c} : null;
+}
+const adj = (a, b) => Math.abs(a.r - b.r) + Math.abs(a.c - b.c) === 1;
+cvs.addEventListener('pointerdown', e => {
+  if (mode !== 'play' || busy) return; idleT = 0; hint = null;
+  const p = cellAt(e); if (!p) { sel = null; return; }
+  if (sel && adj(sel, p)) { const s = sel; sel = null; trySwap(s, p); return; }
+  sel = p; drag = {p, x: e.clientX, y: e.clientY};
+  cvs.setPointerCapture(e.pointerId);
+});
+cvs.addEventListener('pointermove', e => {
+  if (!drag || busy) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < cell * .35) return;
+  const p = drag.p, q = Math.abs(dx) > Math.abs(dy) ? {r: p.r, c: p.c + Math.sign(dx)} : {r: p.r + Math.sign(dy), c: p.c};
+  drag = null;
+  if (q.r >= 0 && q.r < N && q.c >= 0 && q.c < N) trySwap(p, q);
+});
+addEventListener('pointerup', () => { drag = null; });
+
+// --- controls ---
+function syncButtons() { for (const b of document.querySelectorAll('.grp button')) b.setAttribute('aria-pressed', opts.labels === b.dataset.v); }
+document.querySelector('.grp').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  opts.labels = b.dataset.v; try { localStorage.setItem('floppymatch-opts', JSON.stringify(opts)); } catch (err) {}
+  syncButtons(); for (const t of tiles) t.img = gameSprite(t.k, t.big, t.usb, t.hdd);
+});
+$('play').addEventListener('click', startGame);
+$('quit').addEventListener('click', () => { if (mode === 'play' && !over) endGame(); });
+let rz;
+addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(layout, 200); });
+
+syncButtons(); hudUpdate();
+const go = () => { document.body.classList.add('attract'); toAttract(); requestAnimationFrame(t => { last = t; frame(t); }); };
+(document.fonts ? Promise.race([Promise.all([document.fonts.load("20px 'Permanent Marker'"), document.fonts.load("bold 20px Caveat")]), new Promise(r => setTimeout(r, 1500))]) : Promise.resolve()).then(go, go);
+}
+</script>
+</body>
+</html>
