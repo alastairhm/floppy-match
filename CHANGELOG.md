@@ -3,6 +3,14 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## 1.0.0 - 2026-12-10
+
+### Added
+- Sound effects for every game event, synthesised with the Web Audio API (no audio files): select, swap, no match, landing, matches that climb with the combo, each special being made and set off, Double trouble, start, unlocks, reshuffle, a clock tick under 30 seconds and a sharper one under 10, Time's up and a new-best fanfare.
+- The 5¼" disk sound is a drive reading it: door latch, motor hum and bursts of head steps.
+- **Sound on / Sound off** button in the score bar, saved in `localStorage`.
+- Playable online with GitHub Pages.
+
 ## 0.8.0 - 2026-12-09
 
 ### Added

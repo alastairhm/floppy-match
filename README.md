@@ -8,7 +8,9 @@ It grew out of the *Falling Floppies* screensaver (itself based on `floppies.py`
 
 ## Play
 
-Open `index.html` in any modern browser, or serve the folder:
+**Play online:** <https://alastairhm.github.io/floppy-match/>
+
+Or open `index.html` in any modern browser, or serve the folder:
 
 ```sh
 python3 -m http.server 8000
@@ -40,7 +42,26 @@ If the board runs out of moves it reshuffles (removing any specials). Sit idle f
 ### Options
 
 - **Scribbles / Names / Blank** change the disk labels (hand-scribbled lines, retro disk names like `DELUXE PAINT` and `DISK 2 OF 4`, or plain).
-- Your best score and label style are saved in the browser's `localStorage`.
+- **Sound on / Sound off** turns the sound effects on or off.
+- Your best score, label style and sound setting are saved in the browser's `localStorage`.
+
+## Sound
+
+Every sound effect is synthesised live with the Web Audio API, so there are no audio files. They mix real floppy-drive noises (head-step clicks, motor hum, a 5¼" drive reading, the FORMAT C: chatter) with chiptune bleeps:
+
+| Event | Sound |
+|-------|-------|
+| Select / swap / no match | Click, slide, buzz |
+| Disks landing | Soft thud (rate-limited) |
+| Match | Pentatonic run that climbs with the combo |
+| 5¼" disk / USB stick / hard disk made | Drive reading the disk / plug-in blip / spin-up |
+| Head crash / USB wipe / format | Grinding scrape / laser sweep / head chatter |
+| Two specials together | Boom under a crash and a wipe |
+| Start / unlock / reshuffle | Drive boot / jingle / rattle |
+| Under 30s / under 10s | Clock tick / sharper tick |
+| Time's up / new best | Power-down / fanfare |
+
+The effects live in the `SFX` object in `index.html`.
 
 ## Tuning
 

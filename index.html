@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Floppy Match</title>
-<meta name="claude:search" content="A timed match-three puzzle game played with coloured 3.5 inch floppy disks on an eight by eight grid. Swap two neighbouring disks to line up three or more of the same colour; they vanish, score points and add time to a five minute clock (a bonus that shrinks as the game goes on), while new disks fall in from the top. The start screen shows floppy disks raining down and stacking up like a retro screensaver. Like Bejeweled or Candy Crush with a box of old disks.">
+<meta name="claude:search" content="A timed match-three puzzle game played with coloured 3.5 inch floppy disks on an eight by eight grid. Swap two neighbouring disks to line up three or more of the same colour; they vanish, score points and add time to a five minute clock (a bonus that shrinks as the game goes on), while new disks fall in from the top, with synthesised retro disk-drive sound effects. The start screen shows floppy disks raining down and stacking up like a retro screensaver. Like Bejeweled or Candy Crush with a box of old disks.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@700&family=Permanent+Marker&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet">
 <style>
@@ -55,6 +55,7 @@ body.attract .start{display:grid}
     <button data-v="text">Names</button>
     <button data-v="blank">Blank</button>
   </div>
+  <button id="snd">Sound on</button>
   <button id="quit">Quit</button>
 </div>
 <div class="msg" id="msg"></div>
@@ -96,9 +97,153 @@ const START_TIME = 300, BONUS = 2, HALF_LIFE = 60, MIN_BONUS = .1;
 // time bonus per disk halves every 60 s of play: 2s, 1s at 1:00, 0.5s at 2:00, 0.25s at 3:00, never below 0.1s; clock capped at 5:00
 const bonusNow = () => Math.max(MIN_BONUS, BONUS * Math.pow(.5, played / HALF_LIFE));
 
-const opts = {labels:'scribble'};
+const opts = {labels:'scribble', sound:true};
 try { Object.assign(opts, JSON.parse(localStorage.getItem('floppymatch-opts') || '{}')); } catch (e) {}
 let best = 0; try { best = +localStorage.getItem('floppymatch-best') || 0; } catch (e) {}
+
+// --- sound: every effect synthesised with Web Audio, no files (from the sound lab) ---
+let A = null, master, noiseB;
+function audio() {
+  if (!A) {
+    A = new (window.AudioContext || window.webkitAudioContext)();
+    master = A.createGain(); master.gain.value = .7;
+    const comp = A.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 4;
+    master.connect(comp); comp.connect(A.destination);
+    noiseB = A.createBuffer(1, A.sampleRate, A.sampleRate);
+    const d = noiseB.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  if (A.state === 'suspended') A.resume();
+  return A;
+}
+const J = (w = .08) => 1 + (Math.random() - .5) * w;
+const hz = semi => 523.25 * Math.pow(2, semi / 12); // semitones from C5
+function env(g, t, a, d, v) {
+  g.gain.setValueAtTime(.0001, t);
+  g.gain.exponentialRampToValueAtTime(v, t + a);
+  g.gain.exponentialRampToValueAtTime(.0001, t + a + d);
+}
+function tone(t, {type = 'square', f = 440, f2, dur = .1, v = .2, a = .004} = {}) {
+  const o = A.createOscillator(), g = A.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t);
+  if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + a + dur);
+  env(g, t, a, dur, v); o.connect(g); g.connect(master);
+  o.start(t); o.stop(t + a + dur + .05);
+}
+function noise(t, {dur = .1, v = .2, type = 'bandpass', f = 1000, f2, q = 1, a = .003, lfo = 0} = {}) {
+  const s = A.createBufferSource(), fl = A.createBiquadFilter(), g = A.createGain();
+  s.buffer = noiseB; s.loop = true;
+  fl.type = type; fl.frequency.setValueAtTime(f, t); fl.Q.value = q;
+  if (f2) fl.frequency.exponentialRampToValueAtTime(f2, t + a + dur);
+  env(g, t, a, dur, v); s.connect(fl); fl.connect(g);
+  if (lfo) { // chop the noise into a grinding rattle
+    const m = A.createGain(), o = A.createOscillator(); o.type = 'square'; o.frequency.value = lfo;
+    const depth = A.createGain(); depth.gain.value = .5; m.gain.value = .5;
+    o.connect(depth); depth.connect(m.gain); g.connect(m); m.connect(master); o.start(t); o.stop(t + a + dur + .05);
+  } else g.connect(master);
+  s.start(t, Math.random() * .5); s.stop(t + a + dur + .05);
+}
+// one step of a floppy drive's head: the click behind every mechanical sound
+const step = (t, v = .35) => { noise(t, {dur: .012, v, f: 2400 * J(.3), q: 3}); tone(t, {f: 180 * J(), dur: .012, v: v * .25}); };
+
+const SFX = {
+  select(t) { step(t, .2); tone(t, {type: 'sine', f: 1400 * J(), dur: .04, v: .12}); },
+  swap(t) { step(t, .25); step(t + .05, .25); tone(t, {type: 'triangle', f: 320 * J(), f2: 520, dur: .09, v: .16}); },
+  nomatch(t) {
+    tone(t, {f: 150, f2: 120, dur: .08, v: .13}); tone(t + .11, {f: 120, f2: 90, dur: .12, v: .13});
+    step(t + .22, .2); step(t + .27, .2);
+  },
+  land(t) { tone(t, {type: 'sine', f: 150 * J(.2), f2: 55, dur: .07, v: .32}); noise(t, {dur: .03, v: .14, type: 'lowpass', f: 900}); },
+  match(t, c = 1) {
+    // pentatonic run that starts higher the longer the combo goes
+    const scale = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24, 26], s = Math.min(c - 1, 8);
+    for (let i = 0; i < 3; i++) {
+      const f = hz(scale[s + i]) * J(.02);
+      tone(t + i * .05, {f, dur: i === 2 ? .14 : .05, v: .09});
+      tone(t + i * .05, {type: 'triangle', f: f / 2, dur: i === 2 ? .16 : .06, v: .12});
+    }
+    noise(t, {dur: .05, v: .1, type: 'highpass', f: 3000});
+    if (c > 2) noise(t + .15, {dur: .18, v: .05 + c * .01, type: 'highpass', f: 7000, f2: 4000});
+  },
+  big(t) { // 5¼" made: the drive reads it — door latch, motor spins up, head steps through the tracks
+    noise(t, {dur: .06, v: .28, type: 'lowpass', f: 1400, f2: 300});
+    step(t + .07, .5); tone(t + .07, {type: 'sine', f: 95, f2: 50, dur: .1, v: .3});
+    // motor hum, and the disk rubbing in its sleeve with a 300 rpm (5 Hz) wobble
+    tone(t + .12, {type: 'sine', f: 55, dur: .95, v: .16, a: .08});
+    noise(t + .12, {dur: .95, v: .09, f: 700, q: .8, a: .08, lfo: 5});
+    // reading: buzzy bursts of head steps with pauses between tracks
+    let u = t + .25;
+    for (const n of [6, 3, 1, 4, 2]) {
+      for (let i = 0; i < n; i++) { step(u, .4); tone(u, {f: 110 * J(.1), dur: .02, v: .08}); u += .022; }
+      u += .07 * J(.4);
+    }
+  },
+  usb(t) { // plug-in blip
+    step(t, .3);
+    tone(t + .04, {type: 'sine', f: 587, dur: .11, v: .22}); tone(t + .04, {type: 'triangle', f: 1174, dur: .08, v: .05});
+    tone(t + .15, {type: 'sine', f: 880, dur: .22, v: .22}); tone(t + .15, {type: 'triangle', f: 1760, dur: .12, v: .05});
+  },
+  hdd(t) { // hard disk spinning up, then ready
+    tone(t, {type: 'triangle', f: 40, f2: 320, dur: .85, v: .1, a: .08});
+    tone(t, {type: 'sine', f: 80, f2: 640, dur: .85, v: .05, a: .1});
+    noise(t, {dur: .85, v: .06, type: 'lowpass', f: 200, f2: 1600, a: .1});
+    step(t + .9, .3); step(t + .94, .3);
+    tone(t + .95, {f: hz(12), dur: .05, v: .1}); tone(t + 1.01, {f: hz(19), dur: .12, v: .1});
+  },
+  crash(t) { // head crash: grinding scrape, then a thunk
+    noise(t, {dur: .45, v: .4, f: 900, f2: 500, q: 2, lfo: 32});
+    tone(t, {f: 72, f2: 60, dur: .4, v: .08}); tone(t, {f: 75, f2: 58, dur: .4, v: .08});
+    tone(t + .47, {type: 'sine', f: 130, f2: 38, dur: .22, v: .55});
+    noise(t + .47, {dur: .15, v: .3, type: 'lowpass', f: 500});
+  },
+  wipe(t) { // USB wipe: a laser sweep along the row
+    tone(t, {type: 'sawtooth', f: 2400, f2: 140, dur: .35, v: .1});
+    noise(t, {dur: .35, v: .22, f: 5000, f2: 300, q: 4});
+    tone(t + .02, {type: 'square', f: 1200, f2: 90, dur: .3, v: .04});
+  },
+  format(t) { // FORMAT C: — the drive motor hums while the head chatters track to track
+    tone(t, {type: 'sine', f: 95, dur: 1.15, v: .14, a: .06});
+    noise(t, {dur: 1.15, v: .05, type: 'lowpass', f: 400, a: .06});
+    let u = t + .05;
+    for (let i = 0; i < 30; i++) { step(u, .32); u += (i % 8 === 7 ? .09 : .03) * J(.2); }
+    tone(u + .04, {f: hz(12), dur: .05, v: .1}); tone(u + .1, {f: hz(0), dur: .14, v: .1});
+  },
+  double(t) { // two specials at once: a boom under both
+    tone(t, {type: 'sine', f: 95, f2: 30, dur: .6, v: .55});
+    noise(t, {dur: .6, v: .4, type: 'lowpass', f: 1600, f2: 90});
+    SFX.crash(t + .05); SFX.wipe(t + .12);
+  },
+  unlock(t) {
+    [0, 4, 7, 12].forEach((s, i) => tone(t + i * .08, {f: hz(s), dur: i === 3 ? .32 : .07, v: .1}));
+    tone(t, {type: 'triangle', f: hz(-12), dur: .5, v: .18});
+    tone(t + .24, {type: 'triangle', f: hz(16), dur: .3, v: .08});
+  },
+  shuffle(t) { // a box of disks being shaken out
+    for (let i = 0; i < 24; i++) step(t + Math.random() * .6, .12 + Math.random() * .2);
+    noise(t, {dur: .6, v: .12, f: 500, f2: 3000, q: 1.5, a: .1});
+  },
+  tick(t) { tone(t, {type: 'sine', f: 1250, dur: .03, v: .18}); noise(t, {dur: .01, v: .08, type: 'highpass', f: 6000}); },
+  tock(t) { // last ten seconds
+    tone(t, {type: 'square', f: 1760, dur: .04, v: .1}); tone(t, {type: 'sine', f: 880, dur: .06, v: .18});
+  },
+  start(t) { // drive boot: motor spins up, head recalibrates, ready
+    tone(t, {type: 'sine', f: 40, f2: 95, dur: .7, v: .14, a: .05});
+    noise(t, {dur: .7, v: .06, type: 'lowpass', f: 300, f2: 900, a: .05});
+    for (let i = 0; i < 10; i++) step(t + .3 + i * .028, .3);
+    tone(t + .8, {f: hz(7), dur: .06, v: .11}); tone(t + .87, {f: hz(12), dur: .06, v: .11}); tone(t + .94, {f: hz(19), dur: .18, v: .11});
+  },
+  timeup(t) { // power down
+    tone(t, {type: 'sawtooth', f: 520, f2: 45, dur: 1.2, v: .1});
+    tone(t, {f: 262, f2: 30, dur: 1.2, v: .05});
+    tone(t, {type: 'sine', f: 95, f2: 28, dur: 1.2, v: .14});
+    step(t + 1.25, .55); tone(t + 1.25, {type: 'sine', f: 110, f2: 40, dur: .2, v: .4});
+  },
+  best(t) { // new best fanfare
+    [7, 12, 16, 19].forEach((s, i) => { tone(t + i * .1, {f: hz(s), dur: .08, v: .1}); tone(t + i * .1, {type: 'triangle', f: hz(s - 12), dur: .09, v: .12}); });
+    tone(t + .42, {f: hz(24), dur: .45, v: .11}); tone(t + .42, {type: 'triangle', f: hz(16), dur: .45, v: .1});
+    noise(t + .42, {dur: .4, v: .06, type: 'highpass', f: 8000, f2: 5000});
+  }
+};
+const play = (name, arg) => { if (!opts.sound) return; try { audio(); SFX[name](A.currentTime + .01, arg); } catch (e) {} };
 
 const rnd = Math.random;
 const uni = (a, b) => a + (b - a) * rnd();
@@ -282,7 +427,7 @@ function aStep(dt) {
 const N = 8; let K = 6;
 let cell = 0, dsize = 0, bx = 0, by = 0;
 let beams = [], grid = [], tiles = [], pops = [], score = 0, busy = true, sel = null, idleT = 0, hint = null, waiters = [];
-let timeLeft = START_TIME, over = false, endT = 0, clockOn = false, played = 0;
+let timeLeft = START_TIME, over = false, endT = 0, clockOn = false, played = 0, lastSec = START_TIME, landAt = 0;
 
 function gLayout() {
   const top = $('hud').offsetHeight + 4, bottom = 40;
@@ -438,10 +583,12 @@ function blast(queue, R, keep) {
   return {crashes, formats, wipes};
 }
 function checkUnlocks() {
+  const n0 = pops.length;
   if (!squaresOn && score >= SQUARES_AT) { squaresOn = true; pops.push({x: 3.5, y: 3.5, t: 0, life: 2.6, txt: '5¼" disks unlocked!', sub: 'Make a 2×2 square of one colour'}); }
   if (!usbOn && score >= USB_AT) { usbOn = true; pops.push({x: 3.5, y: 4.5, t: 0, life: 2.6, txt: 'USB sticks unlocked!', sub: 'Make a T shape of one colour'}); }
   if (!hddOn && score >= HDD_AT) { hddOn = true; pops.push({x: 3.5, y: 5.5, t: 0, life: 2.6, txt: 'Hard disks unlocked!', sub: 'Line up five of one colour'}); }
   UNLOCKS.forEach(([at2, name], i) => { if (K === 6 + i && score >= at2) { K++; pops.push({x: 3.5, y: 3.5, t: 0, life: 2.6, txt: `${name} disks added!`, sub: `Worth ${VALUES[K - 1]} points each`}); } });
+  if (pops.length > n0) play('unlock');
 }
 // score and time for one step; R = removed, extra = disks merged into specials
 function award(R, res, combo, extra, groups, px, py) {
@@ -469,6 +616,7 @@ async function trySwap(a, b) {
     const R = new Set(), queue = [];
     for (const t of [A, B]) if (t.usb) { R.add(t); queue.push({usb: t, dir: 'h'}, {usb: t, dir: 'v'}); } else queue.push(t);
     const res = blast(queue, R, () => false);
+    play('double');
     combo = 1;
     award(R, res, combo, [], [], (a.c + b.c) / 2, (a.r + b.r) / 2);
     say('Double trouble!');
@@ -476,8 +624,8 @@ async function trySwap(a, b) {
     await settle(); if (over) return;
     gravity(); await settle(); if (over) return;
   } else {
-    swapCells(a, b); await settle(); if (over) return;
-    if (!findMatches().out.size && !findSquares().length) { swapCells(a, b); await settle(); if (over) return; say('No match there'); busy = false; return; }
+    play('swap'); swapCells(a, b); await settle(); if (over) return;
+    if (!findMatches().out.size && !findSquares().length) { play('nomatch'); swapCells(a, b); await settle(); if (over) return; say('No match there'); busy = false; return; }
   }
   for (;;) {
     const {out, groups} = findMatches(), squares = findSquares();
@@ -497,6 +645,9 @@ async function trySwap(a, b) {
       for (const [dr, dc] of D4) { const n = at(t.r + dr, t.c + dc); if (n && n.big && !keep(n)) queue.push(n); }
     }
     const res = blast(queue, R, keep);
+    play('match', combo);
+    const fx = res.formats ? 'format' : res.crashes ? 'crash' : res.wipes ? 'wipe' : hdds.length ? 'hdd' : usbs.length ? 'usb' : squares.length ? 'big' : null;
+    if (fx) play(fx);
     const shown = [...out]; let sx = 0, sy = 0; for (const t of shown) { sx += t.c; sy += t.r; }
     award(R, res, combo, [...sq, ...made], groups, shown.length ? sx / shown.length : 3.5, shown.length ? sy / shown.length : 3.5);
     say(res.formats ? 'Formatted!' : res.crashes ? 'Head crash!' : res.wipes ? 'USB wipe!' : hdds.length ? 'Hard disk made! Match it to format its colour' : usbs.length ? 'USB stick made! Match it to wipe a row or column' : squares.length ? '5¼" disk made! Match next to it to crash it' : combo > 1 ? `Combo x${combo}!` : `${out.size} disks filed`);
@@ -513,7 +664,7 @@ async function trySwap(a, b) {
     await settle(); if (over) return;
   }
   if (!findMove()) {
-    clockOn = false; say('No moves left, reshuffling the box…'); await sleep(900);
+    clockOn = false; play('shuffle'); say('No moves left, reshuffling the box…'); await sleep(900);
     if (over) return;
     fresh(); await settle(); if (over) return; clockOn = true;
   }
@@ -523,6 +674,8 @@ async function trySwap(a, b) {
 function gStep(dt, now) {
   if (clockOn && !over) {
     timeLeft -= dt; played += dt; hudUpdate();
+    const sec = Math.ceil(timeLeft);
+    if (sec !== lastSec) { if (sec < lastSec && sec > 0 && sec <= 30) play(sec <= 10 ? 'tock' : 'tick'); lastSec = sec; }
     if (timeLeft <= 0) endGame();
   }
   if (!busy && !over) idleT += dt;
@@ -536,7 +689,7 @@ function gStep(dt, now) {
       if (t.x === t.c && t.y === t.r) t.lin = false;
     } else if (t.y < t.r) {
       t.vy += 40 * dt; t.y += t.vy * dt;
-      if (t.y >= t.r) { t.y = t.r; t.vy = 0; t.bounce = 1; }
+      if (t.y >= t.r) { t.y = t.r; t.vy = 0; t.bounce = 1; if (now - landAt > 45) { landAt = now; play('land'); } }
     } else if (t.y > t.r) t.y = t.r;
     if (t.bounce > 0) t.bounce = Math.max(0, t.bounce - dt * 4);
     if (t.grow < 1) t.grow = Math.min(1, t.grow + dt * 4);
@@ -586,6 +739,7 @@ function gStep(dt, now) {
 }
 
 function endGame() {
+  play('timeup');
   over = true; busy = true; clockOn = false; timeLeft = 0; sel = null; hint = null; hudUpdate();
   const w = waiters; waiters = []; w.forEach(f => f());
   say(''); endT = 2.6;
@@ -594,14 +748,15 @@ function endGame() {
 function toAttract() {
   mode = 'attract'; over = false; busy = true; tiles = [];
   document.body.classList.add('attract');
+  if (score && score >= best) play('best');
   const last = $('last'); last.hidden = !score; last.textContent = `You scored ${score.toLocaleString()}` + (score && score >= best ? ', a new best!' : '');
   $('bestStart').textContent = best ? `Best: ${best.toLocaleString()}` : '';
   layout(); $('play').focus();
 }
 async function startGame() {
   mode = 'play'; document.body.classList.remove('attract');
-  over = false; busy = true; sel = null; hint = null; score = 0; timeLeft = START_TIME; played = 0; K = 6; squaresOn = false; usbOn = false; hddOn = false; beams = []; clockOn = false; pops = []; waiters = [];
-  layout(); hudUpdate(); say('Swap two neighbouring disks to line up three of a colour');
+  over = false; busy = true; sel = null; hint = null; score = 0; timeLeft = START_TIME; played = 0; lastSec = START_TIME; K = 6; squaresOn = false; usbOn = false; hddOn = false; beams = []; clockOn = false; pops = []; waiters = [];
+  play('start'); layout(); hudUpdate(); say('Swap two neighbouring disks to line up three of a colour');
   fresh(); await settle(); if (mode !== 'play' || over) return;
   busy = false; idleT = 0; clockOn = true;
 }
@@ -626,7 +781,7 @@ cvs.addEventListener('pointerdown', e => {
   if (mode !== 'play' || busy) return; idleT = 0; hint = null;
   const p = cellAt(e); if (!p) { sel = null; return; }
   if (sel && adj(sel, p)) { const s = sel; sel = null; trySwap(s, p); return; }
-  sel = p; drag = {p, x: e.clientX, y: e.clientY};
+  sel = p; play('select'); drag = {p, x: e.clientX, y: e.clientY};
   cvs.setPointerCapture(e.pointerId);
 });
 cvs.addEventListener('pointermove', e => {
@@ -648,6 +803,9 @@ document.querySelector('.grp').addEventListener('click', e => {
 });
 $('play').addEventListener('click', startGame);
 $('quit').addEventListener('click', () => { if (mode === 'play' && !over) endGame(); });
+const sndB = $('snd'), syncSnd = () => { sndB.setAttribute('aria-pressed', !!opts.sound); sndB.textContent = opts.sound ? 'Sound on' : 'Sound off'; };
+sndB.addEventListener('click', () => { opts.sound = !opts.sound; try { localStorage.setItem('floppymatch-opts', JSON.stringify(opts)); } catch (err) {} syncSnd(); play('select'); });
+syncSnd();
 let rz;
 addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(layout, 200); });
 
